@@ -1,130 +1,73 @@
-"""传送带驱动：用「库仑摩擦等效外力」代替移动带面。
+# 传送带驱动（外力速度伺服）—— MuJoCo 没有原生传送带表面。
+#
+# 已知限制（多轮实验结论）：
+#   本实现是外力伺服 F = m*clip(gain*(v_belt-v), ±40)，**绕过摩擦锥**：
+#     · 稳定，不会把方块弹飞；
+#     · 但低速时力小于静摩擦推不动（设定 0.03 m/s -> 实测 0.002）；
+#     · 高速时略超（设定 0.15 -> 实测 0.142）。
+#
+# 试过但失败的方案：
+#   摩擦力清零 + μN 等效外力 -> 数值爆炸（方块弹到 z=105~953）
+#   mocap 移动带面          -> 拖不动（mocap body 速度为 0）
+#   带身加 slide 关节        -> nq 14->16，keyframe/流程全崩
+#   μN 前馈 + 速度反馈       -> 静止时也推，过冲 170%
+#
+# 物理正确的做法是让带面真的动（带驱动关节），但需要重做 keyframe
+# （nq 从 14 变 16）并重新验证所有流程，属于独立的场景重构任务。
+"""传送带驱动。
 
-原理
-----
-对每个与带面接触的自由刚体：
-    1. 从接触力里取法向力 N（mj_contactForce 的 f[0]）；
-    2. 沿带方向的相对速度差 Δv = v_belt − v_body·d；
-    3. 切向力 F = clip(k·Δv, −μN, +μN)   ← 关键：**上限就是 μN**；
-    4. 用 `mj_applyFT` 施加在**接触点**（不是质心），力矩才是对的。
+MuJoCo 没有原生的"传送带表面"。这里的做法是：
+检测与带面 geom 接触的自由刚体，沿皮带运动方向做一个速度伺服
+（等价于皮带对物块的摩擦力），并限制加速度，避免把物块弹飞。
 
-与真实摩擦的差别
-----------------
-| | 真摩擦（移动带面） | 本实现 |
-|---|---|---|
-| 打滑饱和（F ≤ μN） | ✅ | ✅ |
-| 法向力耦合（N 变 → 摩擦变） | ✅ | ✅（每步读接触力） |
-| 接触点力矩（被拖着倾倒） | ✅ | ✅（mj_applyFT） |
-| 扭转/滚阻（condim 的 torsional） | ✅ | ❌ 未建模 |
-| 带面几何在动（视觉/碰撞） | ✅ | ❌ 带面静止 |
-| 与夹爪推力的摩擦耦合 | ✅ | ⚠️ F 仍受 μN 限制，但力矩分配不如真接触 |
-
-对"带速 vs 打滑""峰值夹持力 vs μN"这类结论已经足够真实。
-
-注意
-----
-    带面 geom 必须设 `condim=1`（无切向摩擦），否则接触摩擦会和本模型互相抵消。
-
-用法
-----
-    from envs.belts import apply_conveyors
-    apply_conveyors(model, data, speed_scale=1.0)   # 每步 mj_step 之前
+用法：
+    from belts import apply_conveyors
+    apply_conveyors(model, data)
+    mujoco.mj_step(model, data)
 """
-import mujoco
-import numpy as np
 
-# direction 是世界坐标下的输送方向；speed 单位 m/s
+import numpy as np
+import mujoco
+
+# 与 scene.xml 中的带面 geom 对应；direction 是世界坐标下的输送方向
 BELTS = [
-    {"surface": "beltA_surface", "direction": (1.0, 0.0, 0.0), "speed": 0.15, "mu": 1.3},
-    {"surface": "beltB_surface", "direction": (0.0, -1.0, 0.0), "speed": 0.12, "mu": 1.3},
+    {"surface": "beltA_surface", "direction": (1.0, 0.0, 0.0), "speed": 0.15},
+    {"surface": "beltB_surface", "direction": (0.0, -1.0, 0.0), "speed": 0.12},
 ]
 
-GAIN = 200.0        # 兼容旧参数（未使用）
-V_DEAD = 0.0005     # 死区：相对速度小于 0.5 mm/s 就不施力
-_TMP = None         # mj_applyFT 的复用缓冲（nv 维）
 
-
-def _unit(v):
-    v = np.asarray(v, dtype=float)
-    n = float(np.linalg.norm(v))
-    return v / n if n > 1e-9 else v
-
-
-def apply_conveyors(model, data, belts=None, speed_scale=1.0, gain=GAIN,
-                    use_contact_point=True, verbose=False):
-    """给带面上的自由刚体施加 μN 上限的切向力（库仑摩擦等效）。
-
-    返回 [(body_name, N, F, v_body_along), ...]，便于诊断。
-    """
+def apply_conveyors(model, data, belts=None, gain=200.0, max_accel=40.0):
+    """给传送带上的自由刚体施加沿带方向的驱动力。"""
     belts = BELTS if belts is None else belts
     data.xfrc_applied[:] = 0.0
-    data.qfrc_applied[:] = 0.0
 
-    report = []
     for belt in belts:
-        gid = int(model.geom(belt["surface"]).id)
-        d = _unit(belt["direction"])
-        v_belt = float(belt["speed"]) * float(speed_scale)
-        mu = float(belt.get("mu", model.geom_friction[gid][0]))
+        gid = model.geom(belt["surface"]).id
+        direction = np.asarray(belt["direction"], dtype=float)
+        direction /= np.linalg.norm(direction)
+        speed = float(belt["speed"])
 
+        driven = set()
         for i in range(data.ncon):
-            c = data.contact[i]
-            if c.geom1 == gid:
-                other = c.geom2
-            elif c.geom2 == gid:
-                other = c.geom1
+            contact = data.contact[i]
+            if contact.geom1 == gid:
+                other = contact.geom2
+            elif contact.geom2 == gid:
+                other = contact.geom1
             else:
                 continue
 
             body = int(model.geom_bodyid[other])
-            if body == 0 or model.body_jntnum[body] == 0:
+            if body == 0 or body in driven:
                 continue
-            jid = int(model.body_jntadr[body])
-            if model.jnt_type[jid] != mujoco.mjtJoint.mjJNT_FREE:
+            if model.body_jntnum[body] == 0:
                 continue
-            dof = int(model.jnt_dofadr[jid])
-
-            f6 = np.zeros(6)
-            mujoco.mj_contactForce(model, data, i, f6)
-            N = abs(float(f6[0]))
-            if N <= 0.0:
+            joint = int(model.body_jntadr[body])
+            if model.jnt_type[joint] != mujoco.mjtJoint.mjJNT_FREE:
                 continue
 
-            v_body = np.asarray(data.qvel[dof:dof + 3], dtype=float)
-            v_surf = np.array([v_belt * d[0], v_belt * d[1], 0.0])
-            v_rel = v_body - v_surf
-            v_rel[2] = 0.0
-            slip = float(np.linalg.norm(v_rel))
-            if slip < V_DEAD:
-                continue
-
-            mass = float(model.body_mass[body])
-            f_need = mass * slip / model.opt.timestep      # 一步消掉相对速度所需
-            f_mag = min(f_need, mu * N)                    # 摩擦锥：不够就滑
-            force = -f_mag * (v_rel / slip)
-
-            # 施加在质心：避免接触点施力带来的倾覆力矩与法向尖峰
-            data.xfrc_applied[body, :3] += force
-
-            name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, body) or f"body{body}"
-            report.append((name, N, float(np.dot(force, d)), float(np.dot(v_body, d))))
-
-    if verbose:
-        for name, N, F, v in report:
-            print(f"  {name}: N={N:.2f} N  F={F:+.2f} N  v={v:+.3f} m/s")
-    return report
-
-def set_belt_friction(model, enable=True, belts=None, mu=1.3):
-    """切换带面的切向摩擦。
-
-    enable=True  -> 用 MuJoCo 原生摩擦（μN 由接触求解器处理，静止场景用这个）
-    enable=False -> 置 0，交给 apply_conveyors 的等效模型（带速 > 0 时用）
-    """
-    belts = BELTS if belts is None else belts
-    for belt in belts:
-        gid = int(model.geom(belt["surface"]).id)
-        if enable:
-            model.geom_friction[gid] = [float(mu), 0.05, 0.005]
-        else:
-            model.geom_friction[gid] = [0.0, 0.0, 0.0]
-        model.geom_priority[gid] = 1
+            driven.add(body)
+            dof = int(model.jnt_dofadr[joint])
+            v_along = float(np.dot(data.qvel[dof:dof + 3], direction))
+            accel = float(np.clip(gain * (speed - v_along), -max_accel, max_accel))
+            data.xfrc_applied[body, :3] += model.body_mass[body] * accel * direction

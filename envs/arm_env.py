@@ -154,21 +154,10 @@ class ArmEnv(gym.Env):
         self.speed_scale = float(mps) / self.BELT_NOMINAL
 
     def _belt(self):
-        """按带速选择摩擦模式：
-
-        speed_scale == 0 -> MuJoCo 原生接触摩擦（默认，静态流程）
-        speed_scale >  0 -> 带面摩擦置 0，交给 apply_conveyors 的等效 μN 模型
-        """
-        from .belts import apply_conveyors, set_belt_friction
-        if abs(self.speed_scale) < 1e-9:
-            if not getattr(self, "_belt_static", False):
-                set_belt_friction(self.model, enable=True)
-                self._belt_static = True
-            return
-        if getattr(self, "_belt_static", True):
-            set_belt_friction(self.model, enable=False)
-            self._belt_static = False
-        apply_conveyors(self.model, self.data, speed_scale=self.speed_scale)
+        """带面驱动（速度伺服）。speed_scale=0 时相当于把方块"按"在带面上不动。"""
+        from .belts import BELTS, apply_conveyors
+        belts = [dict(b, speed=b["speed"] * self.speed_scale) for b in BELTS]
+        return apply_conveyors(self.model, self.data, belts=belts)
 
     def _apply_bias(self):
         """按 ik_bias 给 IK 用的连杆长引入偏差（物理不变，只有 IK 算错）。"""
