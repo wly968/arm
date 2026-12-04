@@ -26,6 +26,7 @@ class ArmEnv(gym.Env):
         self.dz_tol = 0.010             # 高度差容差（±1 cm）
         self.contact_cube = 0           # 与方块的接触点数
         self.contact_belt = False       # 指垫/手掌是否碰带面
+        self.speed_scale = 0.0          # 带速倍率（0 = 静止；1 = BELTS 默认速度）
         self.angle1_threshold = 0.9
         self.angle2_threshold = 0.8
         self.half_open_max = 0.045
@@ -146,6 +147,29 @@ class ArmEnv(gym.Env):
         rot = self.data.geom_xmat[self.box_geom_id].reshape(3, 3)
         return float(np.arctan2(rot[1, 0], rot[0, 0]))
 
+    BELT_NOMINAL = 0.15      # BELTS 里 A 带的名义速度（m/s）
+
+    def set_belt_speed(self, mps):
+        """设置传送带速度，单位 **m/s**（0 = 静止）。"""
+        self.speed_scale = float(mps) / self.BELT_NOMINAL
+
+    def _belt(self):
+        """按带速选择摩擦模式：
+
+        speed_scale == 0 -> MuJoCo 原生接触摩擦（默认，静态流程）
+        speed_scale >  0 -> 带面摩擦置 0，交给 apply_conveyors 的等效 μN 模型
+        """
+        from .belts import apply_conveyors, set_belt_friction
+        if abs(self.speed_scale) < 1e-9:
+            if not getattr(self, "_belt_static", False):
+                set_belt_friction(self.model, enable=True)
+                self._belt_static = True
+            return
+        if getattr(self, "_belt_static", True):
+            set_belt_friction(self.model, enable=False)
+            self._belt_static = False
+        apply_conveyors(self.model, self.data, speed_scale=self.speed_scale)
+
     def _apply_bias(self):
         """按 ik_bias 给 IK 用的连杆长引入偏差（物理不变，只有 IK 算错）。"""
         b = float(self.ik_bias)
@@ -256,6 +280,7 @@ class ArmEnv(gym.Env):
         self.data.ctrl[6] = -gripper_cmd
 
         for _ in range(5):
+            self._belt()
             mujoco.mj_step(self.model, self.data)
 
         self.steps += 1

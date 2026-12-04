@@ -291,6 +291,7 @@ class ArmGraspEnv(ArmEnv):
         self.data.ctrl[5] = self.grip_cmd
         self.data.ctrl[6] = -self.grip_cmd
         for _ in range(5):
+            self._belt()
             mujoco.mj_step(self.model, self.data)
         self._measure()
 

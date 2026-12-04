@@ -83,6 +83,11 @@ class Show:
                 fr += abs(float(f[0]))
         return fl, fr
 
+    def _belt(self):
+        """带面摩擦（0 带速时走 MuJoCo 原生摩擦；>0 时走等效模型）。"""
+        if hasattr(self.env, "_belt"):
+            self.env._belt()
+
     def _sync(self):
         if self.viewer is not None:
             self.viewer.sync()
@@ -102,7 +107,9 @@ class Show:
             self.d.ctrl[:5] = q
             self.d.ctrl[5] = float(grip)
             self.d.ctrl[6] = -float(grip)
-            mujoco.mj_step(self.m, self.d, 5)
+            for _ in range(5):
+                self._belt()
+                mujoco.mj_step(self.m, self.d)
             self.steps += 1
             self.env.box_pos = self.d.xpos[self.env.box_body_id].copy()
             self._sync()
@@ -202,7 +209,9 @@ class Show:
             self.d.ctrl[:5] = env._gravity_ff(np.concatenate([q, [roll_now * (1 - sc)]]))
             self.d.ctrl[5] = 0.03
             self.d.ctrl[6] = -0.03
-            mujoco.mj_step(self.m, self.d, 5)
+            for _ in range(5):
+                self._belt()
+                mujoco.mj_step(self.m, self.d)
             self._sync()
         for _ in range(300):
             q_now = np.array([float(self.d.qpos[a]) for a in env.arm_qpos_adr])
@@ -211,7 +220,9 @@ class Show:
             self.d.ctrl[:5] = env._gravity_ff(np.concatenate([HOME_Q, [0.0]]))
             self.d.ctrl[5] = 0.03
             self.d.ctrl[6] = -0.03
-            mujoco.mj_step(self.m, self.d, 5)
+            for _ in range(5):
+                self._belt()
+                mujoco.mj_step(self.m, self.d)
             self._sync()
         q_end = np.array([float(self.d.qpos[a]) for a in env.arm_qpos_adr])
         res = float(np.linalg.norm(q_end - HOME_Q))
