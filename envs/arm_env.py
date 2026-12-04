@@ -154,10 +154,12 @@ class ArmEnv(gym.Env):
         self.speed_scale = float(mps) / self.BELT_NOMINAL
 
     def _belt(self):
-        """带面驱动（速度伺服）。speed_scale=0 时相当于把方块"按"在带面上不动。"""
+        """带面驱动（默认运动学输送：方块速度=带速，被夹住时跳过）。"""
         from .belts import BELTS, apply_conveyors
         belts = [dict(b, speed=b["speed"] * self.speed_scale) for b in BELTS]
-        return apply_conveyors(self.model, self.data, belts=belts)
+        return apply_conveyors(self.model, self.data, belts=belts,
+                               mode=getattr(self, "belt_mode", "kinematic"),
+                               t=self.data.time)
 
     def _apply_bias(self):
         """按 ik_bias 给 IK 用的连杆长引入偏差（物理不变，只有 IK 算错）。"""
