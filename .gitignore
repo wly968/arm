@@ -1,0 +1,37 @@
+# Environments
+.env
+.venv
+env/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# IDE settings
+.vscode/
+.idea/
+
+# OS Files
+.DS_Store
+Thumbs.db
+
+# Machine Learning Weights & Logs
+# 只保留 demo 要用的两个模型；其余训练产物不入库
+*.zip
+!saves/model1.zip
+!saves/model2.zip
+*.pth
+saves/*
+!saves/model1.zip
+!saves/model2.zip
+logs/
+runs/
+tensorboard/
+
+# Mujoco/Rendering temp files
+*.log
