@@ -15,7 +15,9 @@ class ArmEnv(gym.Env):
         self.model = mujoco.MjModel.from_xml_path(xml_path)
         self.data = mujoco.MjData(self.model)
 
-        self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(6,), dtype=np.float32)
+        self._action_dim = 7 if getattr(self, "lead_mode", "none") == "learned" else 6
+        self.action_space = spaces.Box(low=-1.0, high=1.0,
+                                       shape=(self._action_dim,), dtype=np.float32)
         self.ctrl_scale = np.array([3.0, 3.0, 3.0, 3.0, 3.14, 0.03, -0.03], dtype=np.float64)
         self.residual_scale = 0.05
         self.observation_space = spaces.Box(
@@ -27,6 +29,13 @@ class ArmEnv(gym.Env):
         self.contact_cube = 0           # 与方块的接触点数
         self.contact_belt = False       # 指垫/手掌是否碰带面
         self.speed_scale = 0.0          # 带速倍率（0 = 静止；1 = BELTS 默认速度）
+        self.belt_mps = 0.0             # 实际带速（m/s）
+        self.belt_dir = np.array([1.0, 0.0])
+        self.lead_mode = "none"          # none / analytic / learned
+        self.lead_max = 0.06            # lead 上限（米）
+        self.lead_tau = 0.30            # analytic 模式的延迟补偿（秒）
+        self.lead_now = 0.0             # 本步生效的 lead（米）
+        self.lead_prev = 0.0            # 上一步的 lead（进观测）
         self.angle1_threshold = 0.9
         self.angle2_threshold = 0.8
         self.half_open_max = 0.045
@@ -76,7 +85,7 @@ class ArmEnv(gym.Env):
         self.box_qpos_adr = self.model.jnt_qposadr[self.model.joint("cube_0_joint").id]
         self.box_qvel_adr = self.model.jnt_dofadr[self.model.joint("cube_0_joint").id]
 
-        self.prev_action = np.zeros(6, dtype=np.float64)
+        self.prev_action = np.zeros(self._action_dim, dtype=np.float64)
 
         self.ee_id = self.model.site("ee_site").id
         self.palm_id = self.model.geom("palm").id
@@ -93,8 +102,11 @@ class ArmEnv(gym.Env):
         key_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_KEY, "home")
         mujoco.mj_resetDataKeyframe(self.model, self.data, key_id)
 
-        box_x = self.np_random.uniform(-0.5 + 0.025, 0.25 - 0.025)
-        box_y = self.np_random.uniform(0.45 + 0.025, 0.85 - 0.025)
+        if getattr(self, "belt_mps", 0.0) > 0.0:
+            box_x, box_y = self.belt_spawn
+        else:
+            box_x = self.np_random.uniform(-0.5 + 0.025, 0.25 - 0.025)
+            box_y = self.np_random.uniform(0.45 + 0.025, 0.85 - 0.025)
         self.box_pos = np.array([box_x, box_y, 0.35 + 0.025])
         self.data.qpos[self.box_qpos_adr:self.box_qpos_adr + 3] = self.box_pos
         self.data.qpos[self.box_qpos_adr + 3:self.box_qpos_adr + 7] = [1.0, 0.0, 0.0, 0.0]
@@ -105,7 +117,7 @@ class ArmEnv(gym.Env):
         self.steps = 0
         self.phase = 1
         self.still_count = 0
-        self.prev_action = np.zeros(6, dtype=np.float64)
+        self.prev_action = np.zeros(self._action_dim, dtype=np.float64)
 
         if False:  # phase 3/4 的初始位姿逻辑已删除，保留结构便于将来重写
             bx, by, bz = self.box_pos
@@ -154,11 +166,13 @@ class ArmEnv(gym.Env):
         self.speed_scale = float(mps) / self.BELT_NOMINAL
 
     def _belt(self):
-        """带面驱动（默认运动学输送：方块速度=带速，被夹住时跳过）。"""
+        """带面驱动。带速为 0 时**完全不做任何事**（与原版一致，排除训练变量）。"""
         from .belts import BELTS, apply_conveyors
+        if abs(self.speed_scale) < 1e-9:
+            return []
         belts = [dict(b, speed=b["speed"] * self.speed_scale) for b in BELTS]
         return apply_conveyors(self.model, self.data, belts=belts,
-                               mode=getattr(self, "belt_mode", "kinematic"),
+                               mode=getattr(self, "belt_mode", "servo"),
                                t=self.data.time)
 
     def _apply_bias(self):
@@ -254,14 +268,45 @@ class ArmEnv(gym.Env):
         q_ref = self._gravity_ff(q_ik)
         return q_ref + np.asarray(action[:5], dtype=np.float64) * self.ik_scale
 
+    def _resolve_lead(self, action):
+        """按 lead_mode 计算本步 lead（米），并记录上一步的值。"""
+        self.lead_prev = float(self.lead_now)
+        if self.lead_mode == "analytic":
+            self.lead_now = float(self.lead_tau * self.belt_mps)
+        elif self.lead_mode == "learned" and len(action) > 6:
+            self.lead_now = float(np.clip(float(action[6]), -1.0, 1.0) * self.lead_max)
+        else:
+            self.lead_now = 0.0
+
+    def enable_belt(self, speed_mps=0.10, x_start=-0.55, y=0.62, direction=(1.0, 0.0)):
+        """打开带面输送：方块从 x_start 开始，由带面带着走。"""
+        self.belt_mps = float(speed_mps)
+        self.belt_dir = np.asarray(direction, dtype=float)
+        self.belt_dir /= max(1e-9, float(np.linalg.norm(self.belt_dir)))
+        self.set_belt_speed(speed_mps)
+        self.belt_spawn = (float(x_start), float(y))
+
+    def set_lead_mode(self, mode, lead_max=None, lead_tau=None):
+        self.lead_mode = str(mode)
+        if lead_max is not None:
+            self.lead_max = float(lead_max)
+        if lead_tau is not None:
+            self.lead_tau = float(lead_tau)
+        self._action_dim = 7 if self.lead_mode == "learned" else 6
+        self.action_space = spaces.Box(low=-1.0, high=1.0,
+                                       shape=(self._action_dim,), dtype=np.float32)
+
     def step(self, action):
         action = np.clip(np.asarray(action, dtype=np.float64), -1.0, 1.0)
+        self._resolve_lead(action)
 
         # 6 维动作：[yaw, shoulder, elbow, wrist, tool_roll, 夹爪开合]
         # ctrl 7 维：前 5 个是关节目标，最后两维是左右指的镜像指令
         if self.use_ik:
             # IK 基线 + 重力前馈 + 策略残差（phase 1/2 同一套语义）
-            target = np.array([self.box_pos[0], self.box_pos[1], self.box_pos[2] + 0.15])
+            target = np.array([self.box_pos[0] + self.lead_now * self.belt_dir[0],
+                          self.box_pos[1] + self.lead_now * self.belt_dir[1],
+                          self.box_pos[2] + 0.15])
             self.data.ctrl[:5] = self.ik_residual_ctrl(action, target)
         else:
             # 传统关节空间控制（留作对照/兼容旧模型）
@@ -339,8 +384,9 @@ class ArmEnv(gym.Env):
         angle_error1 = 1.0 - angle1
 
         gripper_open_value = float(self.data.qpos[self.finger_qpos_adr])
-        action_change = float(np.sum(np.square(action - self.prev_action)))
-        self.prev_action = action.copy()
+        a_cmp = action[:self.prev_action.size]
+        action_change = float(np.sum(np.square(a_cmp - self.prev_action)))
+        self.prev_action = action[:self.prev_action.size].copy()
 
         left_touched = False
         right_touched = False
@@ -430,9 +476,11 @@ class ArmEnv(gym.Env):
         gripper_open_value = np.array([float(self.data.qpos[self.finger_qpos_adr])])
         phase = np.array([float(self.phase)])
 
+        extra = np.array([self.belt_mps, self.lead_prev]) if self.lead_mode != "none" \
+            else np.zeros(0)
         return np.concatenate(
             [qpos, qval, ee_pos, target_pos, rel_pos, box_edge_dir,
-             gripper_y_axis, gripper_open_value, phase]
+             gripper_y_axis, gripper_open_value, phase, extra]
         ).astype(np.float32)
 
     def _set_ik(self, on):
