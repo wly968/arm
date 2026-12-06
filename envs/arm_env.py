@@ -137,8 +137,8 @@ class ArmEnv(gym.Env):
             q_roll = (q_roll + np.pi) % (2 * np.pi) - np.pi
             self.data.qpos[self.arm_qpos_adr] = [yaw, t1, t2, t3]
             self.data.qpos[self.arm_qpos_adr[0] + 4] = q_roll
-            self.data.qpos[self.arm_qpos_adr[0] + 5] = 0.03
-            self.data.qpos[self.arm_qpos_adr[0] + 6] = -0.03
+            self.data.qpos[self.arm_qpos_adr[0] + 5] = 0.045
+            self.data.qpos[self.arm_qpos_adr[0] + 6] = -0.045
             self.data.qvel[:] = 0.0
             mujoco.mj_forward(self.model, self.data)
 
@@ -311,7 +311,7 @@ class ArmEnv(gym.Env):
         else:
             # 传统关节空间控制（留作对照/兼容旧模型）
             self.data.ctrl[:5] = action[:5] * self.ctrl_scale[:5]
-        gripper_cmd = (action[5] + 1.0) / 2.0 * 0.03
+        gripper_cmd = (action[5] + 1.0) / 2.0 * 0.045
         self.data.ctrl[5] = gripper_cmd
         self.data.ctrl[6] = -gripper_cmd
 

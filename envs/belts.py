@@ -29,9 +29,9 @@ import numpy as np
 
 BELTS = [
     {"body": "beltA", "surface": "beltA_surface", "direction": (1.0, 0.0, 0.0),
-     "speed": 0.15, "mu": 1.3, "pos": (-1.20, 0.65, 0.0)},
+     "speed": 0.15, "mu": 0.5, "pos": (-1.20, 0.65, 0.0)},
     {"body": "beltB", "surface": "beltB_surface", "direction": (0.0, -1.0, 0.0),
-     "speed": 0.12, "mu": 1.3, "pos": (0.65, -1.20, 0.0)},
+     "speed": 0.12, "mu": 0.5, "pos": (0.65, -1.20, 0.0)},
 ]
 
 GAIN = 200.0
@@ -113,7 +113,22 @@ def apply_conveyors(model, data, belts=None, speed_scale=1.0, mode="servo",
                 v_along = float(np.dot(data.qvel[dof:dof + 3], d))
                 mass = float(model.body_mass[body])
                 accel = float(np.clip(GAIN * (v_cmd - v_along), -MAX_ACCEL, MAX_ACCEL))
-                data.xfrc_applied[body, :3] += mass * accel * d
+                force = mass * accel * d
+                data.xfrc_applied[body, :3] += force
+
+                # 等效力偶：力搬到接触点，消除倾覆力矩
+                pts = []
+                for j in range(data.ncon):
+                    cj = data.contact[j]
+                    if cj.geom1 == gid or cj.geom2 == gid:
+                        other_j = cj.geom2 if cj.geom1 == gid else cj.geom1
+                        if int(model.geom_bodyid[other_j]) == body:
+                            pts.append(np.asarray(data.contact[j].pos, dtype=float))
+                if pts:
+                    p_contact = np.mean(pts, axis=0)
+                    p_com = np.asarray(data.xipos[body], dtype=float)
+                    data.xfrc_applied[body, 3:] += np.cross(p_contact - p_com, force)
+
                 report.append((name, N, mass * accel, v_along))
 
     if verbose:

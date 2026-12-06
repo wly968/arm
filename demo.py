@@ -136,7 +136,7 @@ class Demo:
         g.ramp_t = 0
         g.steps = 0
         g.phase = 3
-        g.grip_cmd = 0.03
+        g.grip_cmd = 0.045
         g.still_count = 0
         g.closing = False
         g._measure()

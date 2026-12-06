@@ -62,7 +62,7 @@ class ArmGraspEnv(ArmEnv):
         self.z_cmd = 0.0           # 实际发给 IK 的目标
         self.z_ref = 0.0           # 参考轨迹（算 dz 误差用）
         self.z_trim = 0.0          # 闭环补偿量
-        self.grip_cmd = 0.03
+        self.grip_cmd = 0.045
         self.cube_z0 = 0.0
         self.pad_bottom = 0.0
         self.force_l = 0.0
@@ -244,14 +244,14 @@ class ArmGraspEnv(ArmEnv):
         arm = self.arm_qpos_adr
         self.data.qpos[arm] = q[:4]
         self.data.qpos[int(arm[0]) + 4] = q[4]
-        self.data.qpos[int(arm[0]) + 5] = 0.03
-        self.data.qpos[int(arm[0]) + 6] = -0.03
+        self.data.qpos[int(arm[0]) + 5] = 0.045
+        self.data.qpos[int(arm[0]) + 6] = -0.045
         self.data.qvel[:] = 0.0
         mujoco.mj_forward(self.model, self.data)
 
         self.phase = 3
         self.steps = 0
-        self.grip_cmd = 0.03
+        self.grip_cmd = 0.045
         self.still_count = 0
         self.closing = False
         self._measure()

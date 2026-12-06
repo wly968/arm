@@ -207,8 +207,8 @@ class Show:
             sc = f * f * (3.0 - 2.0 * f)
             q = q_now + (HOME_Q - q_now) * sc
             self.d.ctrl[:5] = env._gravity_ff(np.concatenate([q, [roll_now * (1 - sc)]]))
-            self.d.ctrl[5] = 0.03
-            self.d.ctrl[6] = -0.03
+            self.d.ctrl[5] = 0.045
+            self.d.ctrl[6] = -0.045
             for _ in range(5):
                 self._belt()
                 mujoco.mj_step(self.m, self.d)
@@ -218,8 +218,8 @@ class Show:
             if float(np.linalg.norm(q_now - HOME_Q)) < 0.02:
                 break
             self.d.ctrl[:5] = env._gravity_ff(np.concatenate([HOME_Q, [0.0]]))
-            self.d.ctrl[5] = 0.03
-            self.d.ctrl[6] = -0.03
+            self.d.ctrl[5] = 0.045
+            self.d.ctrl[6] = -0.045
             for _ in range(5):
                 self._belt()
                 mujoco.mj_step(self.m, self.d)
@@ -251,7 +251,7 @@ class Show:
 
         # 3) 闭合（慢速，直到两侧有力）；期间维持指垫高度，避免下缘撬起方块
         self.phase = "3 闭合"
-        grip = 0.03
+        grip = 0.045
         z_hold = z
         for _ in range(300):
             err = self.pad_bottom() - PAD_HOLD_Z
