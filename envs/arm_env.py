@@ -36,6 +36,8 @@ class ArmEnv(gym.Env):
         self.lead_tau = 0.30            # analytic 模式的延迟补偿（秒）
         self.lead_now = 0.0             # 本步生效的 lead（米）
         self.lead_prev = 0.0            # 上一步的 lead（进观测）
+        self.obs_extra = False          # 观测是否追加 [带速, lead_prev]
+        self.belt_train = None          # 带面训练配置（dict）
         self.angle1_threshold = 0.9
         self.angle2_threshold = 0.8
         self.half_open_max = 0.045
@@ -102,7 +104,14 @@ class ArmEnv(gym.Env):
         key_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_KEY, "home")
         mujoco.mj_resetDataKeyframe(self.model, self.data, key_id)
 
-        if getattr(self, "belt_mps", 0.0) > 0.0:
+        if self.belt_train is not None:
+            cfg = self.belt_train
+            v = float(self.np_random.uniform(cfg["v_min"], cfg["v_max"]))
+            self.belt_mps = v
+            self.speed_scale = v / self.BELT_NOMINAL
+            box_x = cfg["x_start"]
+            box_y = float(self.np_random.uniform(*cfg["y_range"]))
+        elif getattr(self, "belt_mps", 0.0) > 0.0:
             box_x, box_y = self.belt_spawn
         else:
             box_x = self.np_random.uniform(-0.5 + 0.025, 0.25 - 0.025)
@@ -278,6 +287,16 @@ class ArmEnv(gym.Env):
         else:
             self.lead_now = 0.0
 
+    def enable_belt_train(self, v_min=0.05, v_max=0.15, x_start=-0.90,
+                          y_range=(0.50, 0.75), pick_x=-0.45, window=0.10):
+        """训练用：每次 reset 随机带速，方块从带子左端出发。"""
+        self.belt_train = dict(v_min=float(v_min), v_max=float(v_max),
+                              x_start=float(x_start), y_range=tuple(y_range),
+                              pick_x=float(pick_x), window=float(window))
+        self.obs_extra = True
+        self.observation_space = spaces.Box(
+            low=-np.inf, high=np.inf, shape=(25,), dtype=np.float32)
+
     def enable_belt(self, speed_mps=0.10, x_start=-0.55, y=0.62, direction=(1.0, 0.0)):
         """打开带面输送：方块从 x_start 开始，由带面带着走。"""
         self.belt_mps = float(speed_mps)
@@ -326,6 +345,10 @@ class ArmEnv(gym.Env):
 
         info = {"final_phase": self.phase}
         truncated = self.steps >= self.max_steps
+        if self.belt_train is not None:
+            cube_x = float(self.data.qpos[self.box_qpos_adr])
+            if cube_x > 0.20:
+                truncated = True
         self.box_pos = self.data.xpos[self.box_body_id].copy()
 
         reward = 0.0
@@ -449,6 +472,13 @@ class ArmEnv(gym.Env):
             if gripper_open_value >= 0.029:
                 reward += 0.5
             reward -= 0.5
+
+            # 带面训练：只在抓取窗口内判定成功，防止"待在原地等方块路过"
+            if self.belt_train is not None:
+                cube_x = float(self.data.qpos[self.box_qpos_adr])
+                if abs(cube_x - self.belt_train["pick_x"]) > self.belt_train["window"]:
+                    _all_ok = False
+
             if _all_ok and self.still_count >= self.still_threshold:
                 reward += 60
                 # 3 = 已完成 phase 2（区别于 2 = 停在 phase 2 未成功）
@@ -476,8 +506,8 @@ class ArmEnv(gym.Env):
         gripper_open_value = np.array([float(self.data.qpos[self.finger_qpos_adr])])
         phase = np.array([float(self.phase)])
 
-        extra = np.array([self.belt_mps, self.lead_prev]) if self.lead_mode != "none" \
-            else np.zeros(0)
+        extra = np.array([self.belt_mps, self.lead_prev]) \
+            if (self.obs_extra or self.lead_mode != "none") else np.zeros(0)
         return np.concatenate(
             [qpos, qval, ee_pos, target_pos, rel_pos, box_edge_dir,
              gripper_y_axis, gripper_open_value, phase, extra]
