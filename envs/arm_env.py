@@ -287,15 +287,30 @@ class ArmEnv(gym.Env):
         else:
             self.lead_now = 0.0
 
-    def enable_belt_train(self, v_min=0.05, v_max=0.15, x_start=-0.90,
-                          y_range=(0.50, 0.75), pick_x=-0.45, window=0.10):
+    def enable_belt_train(self, v_min=0.05, v_max=0.15, x_start=None,
+                          y_range=(0.50, 0.75), pick_x=-0.45, window=0.10,
+                          lead_nominal=0.30):
         """训练用：每次 reset 随机带速，方块从带子左端出发。"""
+        if x_start is None:
+            x_start = float(pick_x) - 0.25
+        # 回合长度：以最慢带速走完 0.25 m 再加 2 s 余量
+        self.max_steps = int(round((0.25 / max(v_min, 1e-3) + 2.0) / 0.01))
         self.belt_train = dict(v_min=float(v_min), v_max=float(v_max),
                               x_start=float(x_start), y_range=tuple(y_range),
-                              pick_x=float(pick_x), window=float(window))
+                              pick_x=float(pick_x), window=float(window),
+                              lead_nominal=float(lead_nominal))
         self.obs_extra = True
         self.observation_space = spaces.Box(
             low=-np.inf, high=np.inf, shape=(25,), dtype=np.float32)
+
+    def set_stage(self, idx):
+        """课程升档：更新带面训练的速度区间（供 callback 调用）。"""
+        STAGES = ((0.03, 0.05), (0.05, 0.08), (0.08, 0.12), (0.12, 0.16))
+        lo, hi = STAGES[max(0, min(idx, len(STAGES) - 1))]
+        if self.belt_train is not None:
+            self.belt_train["v_min"] = lo
+            self.belt_train["v_max"] = hi
+            self.max_steps = int(round((0.25 / max(lo, 1e-3) + 2.0) / 0.01))
 
     def enable_belt(self, speed_mps=0.10, x_start=-0.55, y=0.62, direction=(1.0, 0.0)):
         """打开带面输送：方块从 x_start 开始，由带面带着走。"""
@@ -353,10 +368,16 @@ class ArmEnv(gym.Env):
 
         reward = 0.0
         ee_pos = self.data.site_xpos[self.ee_id].copy()
-        target_pos = np.array([self.box_pos[0], self.box_pos[1], self.box_pos[2] + 0.15])
+        lead_m = 0.0
+        if self.belt_train is not None:
+            lead_m = float(self.belt_train.get("lead_nominal", 0.0)) * self.belt_mps
+        # 判据一律相对方块真实位置
+        judge_pos = np.array([self.box_pos[0], self.box_pos[1], self.box_pos[2] + 0.15])
+        # 控制目标可以带前馈 lead
+        target_pos = np.array([judge_pos[0] + lead_m, judge_pos[1], judge_pos[2]])
         if self.phase in (3, 4):
             target_pos = np.array([self.box_pos[0], self.box_pos[1], self.box_pos[2] + 0.03])
-        rel = ee_pos - target_pos
+        rel = ee_pos - judge_pos
         dist = float(np.linalg.norm(rel))          # 旧判据（3D），保留对照
         dxy = float(np.linalg.norm(rel[:2]))       # 横向偏差
         dz = float(rel[2])                          # 高度偏差

@@ -19,7 +19,7 @@ def run(model, v, episodes, seed=0):
     env = ArmEnv()
     env.enable_belt_train(v, v)
     env.still_threshold = 10
-    env.dist_threshold = 0.03
+    env.dist_threshold = 0.015
     env.angle1_threshold = 0.96
     env.angle2_threshold = 0.80
     env.reset(seed=seed)

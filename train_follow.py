@@ -24,31 +24,28 @@ from envs.arm_env import ArmEnv
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# 带速课程：(起始步数, 下限, 上限)
+# 带速课程：(下限, 上限)，按成功率升档
 SPEED_SCHEDULE = (
-    (0, 0.03, 0.06),
-    (400_000, 0.06, 0.10),
-    (900_000, 0.10, 0.15),
+    (0.03, 0.05),
+    (0.05, 0.08),
+    (0.08, 0.12),
+    (0.12, 0.16),
 )
 
 BATCH_SIZE = 1024
 N_EPOCHS = 6
 
 
-def stage_for(step):
-    cur = SPEED_SCHEDULE[0]
-    for s in SPEED_SCHEDULE:
-        if step >= s[0]:
-            cur = s
-    return cur
+def stage_for(idx):
+    return SPEED_SCHEDULE[max(0, min(idx, len(SPEED_SCHEDULE) - 1))]
 
 
 def make_env(seed, v_range):
     def _init():
         env = ArmEnv()
-        env.enable_belt_train(v_range[1], v_range[2])
+        env.enable_belt_train(v_range[0], v_range[1])
         env.still_threshold = 10
-        env.dist_threshold = 0.03
+        env.dist_threshold = 0.015
         env.angle1_threshold = 0.96
         env.angle2_threshold = 0.80
         env = Monitor(env)
@@ -62,7 +59,7 @@ def probe(v, episodes=20, seed=12345):
     env = ArmEnv()
     env.enable_belt_train(v, v)
     env.still_threshold = 10
-    env.dist_threshold = 0.03
+    env.dist_threshold = 0.015
     env.angle1_threshold = 0.96
     env.angle2_threshold = 0.80
     env.reset(seed=seed)
@@ -84,30 +81,41 @@ env_model_predict = None      # 由回调注入
 
 
 class SpeedCurriculum(BaseCallback):
-    """按步数切换带速课程，并定期用确定性探针报告成功率。"""
+    """按探针成功率升带速档位。"""
 
     def __init__(self, probe_every=50_000, probe_episodes=20, verbose=1):
         super().__init__(verbose)
         self.probe_every = probe_every
         self.probe_episodes = probe_episodes
         self.last_probe = -1
-        self.cur_stage = None
+        self.idx = 0
+        self.passes = 0
 
     def _on_step(self):
         step = self.num_timesteps
-        stage = stage_for(step)
-        if stage != self.cur_stage:
-            self.cur_stage = stage
-            print(f"[speed] 步 {step} -> 带速 {stage[1]:.2f}~{stage[2]:.2f} m/s")
+        if step - self.last_probe < self.probe_every:
+            return True
+        self.last_probe = step
 
-        if step - self.last_probe >= self.probe_every:
-            self.last_probe = step
-            global env_model_predict
-            env_model_predict = lambda obs: self.model.predict(obs, deterministic=True)
-            v = stage[2]
-            rate = probe(v, self.probe_episodes)
-            tag = "✅" if rate >= 0.8 else "  "
-            print(f"[probe] 步 {step} | 带速 {v:.2f} m/s | 成功率 {rate*100:.0f}% {tag}")
+        global env_model_predict
+        env_model_predict = lambda obs: self.model.predict(obs, deterministic=True)
+
+        lo, hi = stage_for(self.idx)
+        rate = probe(hi, self.probe_episodes)
+        if rate >= 0.80:
+            self.passes += 1
+        else:
+            self.passes = 0
+
+        tag = "✅ 升档" if self.passes >= 2 and self.idx < len(SPEED_SCHEDULE) - 1 else ""
+        print(f"[probe] 步 {step} | 档 {self.idx + 1}/{len(SPEED_SCHEDULE)} "
+              f"({lo:.2f}~{hi:.2f} m/s) | 成功率 {rate * 100:.0f}% {tag}")
+        if self.passes >= 2 and self.idx < len(SPEED_SCHEDULE) - 1:
+            self.idx += 1
+            self.passes = 0
+            nlo, nhi = stage_for(self.idx)
+            print(f"[speed] 升档 -> {nlo:.2f}~{nhi:.2f} m/s")
+            self.training_env.env_method("set_stage", self.idx)
         return True
 
 
@@ -118,7 +126,7 @@ def main():
     ap.add_argument("--save", default=os.path.join("saves", "follow.zip"))
     args = ap.parse_args()
 
-    v_range = SPEED_SCHEDULE[0]
+    v_range = SPEED_SCHEDULE[0]   # (lo, hi)
     env = DummyVecEnv([make_env(100 + i, v_range) for i in range(args.envs)])
 
     model = PPO("MlpPolicy", env, verbose=1, learning_rate=3e-4,
