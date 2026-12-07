@@ -85,7 +85,7 @@ class Demo:
             self.env34 = None
 
         if self.use_vision:
-            from vision_locator import VisionLocator
+            from lib.vision_locator import VisionLocator
             self.locator = VisionLocator(self.env12)
 
     # ---------- 渲染 ----------

@@ -33,9 +33,9 @@ from stable_baselines3.common.vec_env import DummyVecEnv
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from envs.arm_grasp import ArmGraspEnv
-from stage_curriculum import StageCurriculum
-from logging_utils import CSVLogger, ProbeCSV
-from probe_guard import ProbeBestGuard
+from lib.stage_curriculum import StageCurriculum
+from lib.logging_utils import CSVLogger, ProbeCSV
+from lib.probe_guard import ProbeBestGuard
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 START_STAGE = 0

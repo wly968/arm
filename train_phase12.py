@@ -25,8 +25,8 @@ from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from callbacks import Phase2Curriculum, PhaseDiag
-from logging_utils import CSVLogger, ProbeCSV
+from lib.callbacks import Phase2Curriculum, PhaseDiag
+from lib.logging_utils import CSVLogger, ProbeCSV
 from envs.arm_env import ArmEnv
 
 HERE = os.path.dirname(os.path.abspath(__file__))

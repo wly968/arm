@@ -45,34 +45,37 @@ L 型双传送带场景下，4 自由度机械臂 + 平行夹爪完成 **抓取 
 
 ```
 arm/
-├─ envs/
-│  ├─ arm_env.py          # phase 1-2：IK 基准 + RL 残差，23 维观测 / 6 维动作
-│  ├─ arm_fine.py         # phase 2 精调（mm 级判据、扰动起点）
-│  ├─ arm_grasp.py        # phase 3-4：下压 / 慢速闭合 / 抬起（含指垫高度闭环）
-│  └─ belts.py            # 传送带可视化/驱动（demo 用）
-├─ assets/models/
-│  ├─ train_scene.xml     # 训练场景（含指垫/方块接触参数）
-│  └─ vision_scene.xml    # train_scene + birdeye 相机
-├─ train_phase12.py       # phase 1-2（Phase2Curriculum，9 档）
-├─ train_fine.py          # phase 2 精调（FineCurriculum，12 档）
-├─ train_grasp.py         # phase 3-4（GraspCurriculum，5 档，按"位置×偏差"探针升档）
-├─ callbacks.py           # Phase2Curriculum / PhaseDiag
-├─ fine_curriculum.py     # FineCurriculum
-├─ stage_curriculum.py    # 通用课程基类（探针 100 局、门槛、连续达标、平台期）
-├─ probe_points.py        # 均匀网格采样（探针用）
-├─ probe_guard.py         # ProbeBestGuard：只在探针创新高时保存
-├─ logging_utils.py       # CSVLogger / ProbeCSV
-├─ scripted_grasp.py      # 脚本版 phase 3-4（IK 下压 + 慢闭合 + 抬起）
-├─ scripted_place.py      # 脚本版 phase 5-6（搬运 + 放置 + 回位）
-├─ show.py                # 单次全流程演示（无 UI 面板，支持 --no-window）
-├─ demo.py                # 连续抓取：每轮随机方块位置/落点，可加 --vision
-├─ vision_locator.py      # 视觉定位：birdeye 渲染 -> 颜色检测 -> 世界坐标
-├─ test.py                # phase 1-2 批量测试
-├─ test_fine.py           # phase 2 接力测试
-├─ vision/                # 标定 / 检测 / 卡尔曼 / 线程（从 magnet_arm 迁入）
-├─ saves/                 # 模型产物
-└─ logs/                  # 训练日志（csv）
+├─ envs/                     # 环境（被所有脚本 import）
+│  ├─ arm_env.py             # phase 1-2：IK 基准 + RL 残差，23/25 维观测、6/7 维动作
+│  ├─ arm_grasp.py           # phase 3-4：下压 / 闭合 / 抬起（含指垫高度闭环）
+│  └─ belts.py               # 传送带驱动（速度伺服 / 运动学两种模式）
+├─ assets/models/            # 场景 XML（训练场景 + 视觉场景）
+├─ vision/                   # 标定 / 颜色检测 / 卡尔曼 / 采集线程
+├─ lib/                      # 库模块（脚本 import 用，不直接运行）
+│  ├─ callbacks.py           # Phase2Curriculum（9 档）+ PhaseDiag
+│  ├─ stage_curriculum.py    # 通用课程基类（探针 / 门槛 / 平台期）
+│  ├─ fine_curriculum.py     # FineCurriculum（12 档精调，legacy 用）
+│  ├─ probe_points.py        # 均匀网格采样
+│  ├─ probe_guard.py         # ProbeBestGuard：只在探针创新高时保存
+│  ├─ logging_utils.py       # CSVLogger / ProbeCSV
+│  ├─ belt_track.py          # 匀速目标卡尔曼跟踪 + 到达时间预测
+│  └─ vision_locator.py      # birdeye 渲染 -> 颜色检测 -> 世界坐标
+├─ legacy/                   # 历史脚本（保留可复现，不再是主路径）
+│  ├─ train_fine.py / test_fine.py
+│  ├─ scripted_grasp.py / scripted_place.py
+│  └─ eval_window.py / eval_lead30.py
+├─ train_phase12.py          # 训练：phase 1-2（model1.zip）
+├─ train_grasp.py            # 训练：phase 3-4（model2.zip）
+├─ train_follow.py           # 训练：动态跟随（follow_best.zip，7 维动作含学习 lead）
+├─ show.py                   # 脚本版全流程（单次）
+├─ demo.py                   # 静态快照流水线：model1 -> model2 -> 脚本搬运
+├─ follow_demo.py            # 动态跟随演示（方块在带上移动）
+├─ test.py / eval_follow.py / eval_lead.py
+├─ saves/                    # 模型：model1 / model2 / follow_best（其余在 saves/_old）
+└─ logs/                     # 训练日志 csv
 ```
+
+运行约定：所有入口脚本都从 **arm/** 目录下运行（`envs/`、`lib/`、`vision/` 靠工作目录解析）。
 
 ---
 
@@ -155,7 +158,7 @@ python follow_demo.py --headless --episodes 10   # 只统计
 
 ```powershell
 python train_phase12.py --steps 2000000      # phase 1-2
-python train_fine.py --steps 1000000         # phase 2 精调
+python legacy/train_fine.py --steps 1000000         # phase 2 精调
 python train_grasp.py --steps 800000         # phase 3-4（从 START_STAGE 指定的档位开始）
 ```
 
@@ -165,7 +168,7 @@ python train_grasp.py --steps 800000         # phase 3-4（从 START_STAGE 指�
 
 ```powershell
 python test.py --headless 40                 # phase 1-2 成功率
-python test_fine.py --headless 20            # phase 2 精调
+python legacy/test_fine.py --headless 20            # phase 2 精调
 ```
 
 ---
@@ -302,7 +305,7 @@ solref="0.004 1" solimp="0.95 0.99 0.001"
 把"上帝视角的方块真值"换成"相机看到的方块位置"：
 
 ```powershell
-python vision_locator.py                 # 自检：5 个已知位置的定位误差
+python lib/vision_locator.py               # 自检：5 个已知位置的定位误差
 python demo.py --no-window --cycles 5 --vision   # 用视觉定位做抓取
 python demo.py --vision --frames 5       # 多帧中位数（真机才有用）
 ```
@@ -334,7 +337,7 @@ python demo.py --vision --frames 5       # 多帧中位数（真机才有用）
 | 单次全流程 | `python show.py --no-window` | 落点误差 ~1.7 mm，回位 19 mrad |
 | 连续抓取 10 轮（RL） | `python demo.py --no-window --cycles 10 --seed 4` | 10/10，平均 1.6 mm，10.1 s |
 | 连续抓取 + 视觉 | `python demo.py --no-window --cycles 5 --vision` | 5/5，定位 ~0.4 mm（偶发 8 mm 离群） |
-| 视觉定位自检 | `python vision_locator.py` | 中位误差 1.09 mm |
+| 视觉定位自检 | `python lib/vision_locator.py` | 中位误差 1.09 mm |
 | 抓取能力表 | `python ../tools/arm_tools/arm_capability.py saves/phase3_best.zip` | 档 2-3 100%、档 4 89%、档 5 62% |
 | 全流程稳健性 | `python ../tools/arm_tools/arm_robust_sweep.py` | 14/14 |
 | 夹持蠕滑 | `python ../tools/arm_tools/arm_creep_test.py` | 默认 0.44 mm/cm，调硬后 ~0 |
@@ -488,7 +491,7 @@ t_arr = trk.arrive_time(x_pick, t)  # 预测何时进入抓取区
 
 ---|---|---|
 | `saves/model1.zip` | `train_phase12.py` | phase 1-2 |
-| `saves/phase2_fine_newest.zip` | `train_fine.py` | phase 2 精调 |
+| `saves/phase2_fine_newest.zip` | `legacy/train_fine.py` | phase 2 精调 |
 | `saves/phase3_run.zip` | `train_grasp.py --save` | 本轮训练产物（每次覆盖） |
 | `saves/model2.zip` | `ProbeBestGuard` | **只在固定种子探针创新高时保存** |
 

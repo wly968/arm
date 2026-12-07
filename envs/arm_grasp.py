@@ -26,7 +26,7 @@ import mujoco
 import numpy as np
 
 from .arm_env import ArmEnv
-from probe_points import make_grid
+from lib.probe_points import make_grid
 
 
 class ArmGraspEnv(ArmEnv):

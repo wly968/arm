@@ -25,8 +25,8 @@ from stable_baselines3.common.vec_env import DummyVecEnv
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from envs.arm_fine import ArmFineEnv
-from fine_curriculum import FineCurriculum
-from logging_utils import CSVLogger, ProbeCSV
+from lib.fine_curriculum import FineCurriculum
+from lib.logging_utils import CSVLogger, ProbeCSV
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 

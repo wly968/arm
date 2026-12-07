@@ -25,10 +25,12 @@ Thumbs.db
 *.zip
 !saves/model1.zip
 !saves/model2.zip
+!saves/follow_best.zip
 *.pth
 saves/*
 !saves/model1.zip
 !saves/model2.zip
+!saves/follow_best.zip
 logs/
 runs/
 tensorboard/

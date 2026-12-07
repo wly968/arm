@@ -18,7 +18,8 @@ import sys
 import mujoco
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # arm/
+HERE = ROOT   # 兼容旧写法：路径一律相对仓库根
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
