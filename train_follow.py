@@ -26,10 +26,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # 带速课程：(下限, 上限)，按成功率升档
 SPEED_SCHEDULE = (
-    (0.03, 0.05),
     (0.05, 0.08),
     (0.08, 0.12),
     (0.12, 0.16),
+    (0.16, 0.20),
 )
 
 BATCH_SIZE = 1024
@@ -43,7 +43,7 @@ def stage_for(idx):
 def make_env(seed, v_range):
     def _init():
         env = ArmEnv()
-        env.enable_belt_train(v_range[0], v_range[1])
+        env.enable_belt_train(v_range[0], v_range[1], learn_lead=True)
         env.still_threshold = 10
         env.dist_threshold = 0.015
         env.angle1_threshold = 0.96
@@ -83,13 +83,16 @@ env_model_predict = None      # 由回调注入
 class SpeedCurriculum(BaseCallback):
     """按探针成功率升带速档位。"""
 
-    def __init__(self, probe_every=50_000, probe_episodes=20, verbose=1):
+    def __init__(self, probe_every=50_000, probe_episodes=20, verbose=1,
+                 save_best="saves/follow_best.zip"):
         super().__init__(verbose)
         self.probe_every = probe_every
         self.probe_episodes = probe_episodes
         self.last_probe = -1
         self.idx = 0
         self.passes = 0
+        self.best = -1.0
+        self.save_best = save_best
 
     def _on_step(self):
         step = self.num_timesteps
@@ -110,11 +113,22 @@ class SpeedCurriculum(BaseCallback):
         tag = "✅ 升档" if self.passes >= 2 and self.idx < len(SPEED_SCHEDULE) - 1 else ""
         print(f"[probe] 步 {step} | 档 {self.idx + 1}/{len(SPEED_SCHEDULE)} "
               f"({lo:.2f}~{hi:.2f} m/s) | 成功率 {rate * 100:.0f}% {tag}")
+
+        # 探针最优模型保存（防止后续崩溃丢掉好结果）
+        if rate > self.best:
+            self.best = rate
+            try:
+                self.model.save(self.save_best)
+                print(f"[best] 保存 {self.save_best}（成功率 {rate*100:.0f}%）")
+            except Exception as exc:      # noqa: BLE001
+                print("[best] 保存失败:", exc)
         if self.passes >= 2 and self.idx < len(SPEED_SCHEDULE) - 1:
             self.idx += 1
             self.passes = 0
             nlo, nhi = stage_for(self.idx)
             print(f"[speed] 升档 -> {nlo:.2f}~{nhi:.2f} m/s")
+            if self.idx >= len(SPEED_SCHEDULE) - 1:
+                self.model.learning_rate = 1e-4      # 最高档降学习率，减少遗忘
             self.training_env.env_method("set_stage", self.idx)
         return True
 

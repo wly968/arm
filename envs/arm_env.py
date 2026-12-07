@@ -289,7 +289,9 @@ class ArmEnv(gym.Env):
 
     def enable_belt_train(self, v_min=0.05, v_max=0.15, x_start=None,
                           y_range=(0.50, 0.75), pick_x=-0.45, window=0.10,
-                          lead_nominal=0.30):
+                          lead_nominal=0.30, learn_lead=False):
+        if learn_lead:
+            self.set_lead_mode("learned", lead_max=0.06)
         """训练用：每次 reset 随机带速，方块从带子左端出发。"""
         if x_start is None:
             x_start = float(pick_x) - 0.25
@@ -298,7 +300,8 @@ class ArmEnv(gym.Env):
         self.belt_train = dict(v_min=float(v_min), v_max=float(v_max),
                               x_start=float(x_start), y_range=tuple(y_range),
                               pick_x=float(pick_x), window=float(window),
-                              lead_nominal=float(lead_nominal))
+                              lead_nominal=float(lead_nominal),
+                              learn_lead=bool(learn_lead))
         self.obs_extra = True
         self.observation_space = spaces.Box(
             low=-np.inf, high=np.inf, shape=(25,), dtype=np.float32)
@@ -370,7 +373,10 @@ class ArmEnv(gym.Env):
         ee_pos = self.data.site_xpos[self.ee_id].copy()
         lead_m = 0.0
         if self.belt_train is not None:
-            lead_m = float(self.belt_train.get("lead_nominal", 0.0)) * self.belt_mps
+            if self.belt_train.get("learn_lead", False):
+                lead_m = float(self.lead_now)
+            else:
+                lead_m = float(self.belt_train.get("lead_nominal", 0.0)) * self.belt_mps
         # 判据一律相对方块真实位置
         judge_pos = np.array([self.box_pos[0], self.box_pos[1], self.box_pos[2] + 0.15])
         # 控制目标可以带前馈 lead
